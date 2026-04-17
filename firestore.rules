@@ -1,0 +1,197 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {uid}
+    // Fields:
+    //   - uid: string (required, immutable)
+    //   - displayName: string (required, < 100 chars)
+    //   - email: string (required, PII, immutable)
+    //   - photoURL: string (URL, < 1000 chars)
+    //   - ageRange: string (enum)
+    //   - gender: string (enum)
+    //   - favoriteTeam: string (< 100 chars)
+    //   - usualStadium: string (< 100 chars)
+    //   - cheeringStyle: string (< 1000 chars)
+    //   - bio: string (< 2000 chars)
+    //   - mannerTemperature: number
+    //   - role: string (admin/user)
+    //   - createdAt: timestamp (required, immutable)
+    //
+    // Collection: matePosts
+    // Document ID: auto-generated
+    // Fields:
+    //   - authorUid: string (required, immutable)
+    //   - authorName: string (< 100 chars)
+    //   - date: string (YYYY-MM-DD format)
+    //   - stadium: string (< 100 chars)
+    //   - team: string (< 100 chars)
+    //   - seatArea: string (< 200 chars)
+    //   - maxParticipants: number (> 0)
+    //   - currentParticipants: number
+    //   - description: string (< 5000 chars)
+    //   - status: string (open/closed)
+    //   - createdAt: timestamp (required, immutable)
+    //
+    // Collection: diaries
+    // Document ID: auto-generated
+    // Fields:
+    //   - uid: string (required, immutable, owner)
+    //   - date: string (YYYY-MM-DD)
+    //   - stadium: string (< 100 chars)
+    //   - opponent: string (< 100 chars)
+    //   - result: string (win/loss/draw)
+    //   - content: string (< 10000 chars)
+    //   - photoUrl: string (URL)
+    //   - createdAt: timestamp (required, immutable)
+    //
+    // ... [Other collections follow similar validation patterns]
+    // ===============================================================
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "gawoni0817@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches('^[a-zA-Z0-9._%+-]+@ [a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidUrl(url) {
+      return url is string && (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidDate(dateStr) {
+      return dateStr is string && dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function hasOnlyAllowedFields(allowedFields) {
+      return request.resource.data.keys().hasOnly(allowedFields);
+    }
+
+    // Domain Validators
+    function isValidUser(data) {
+      return data.uid == request.auth.uid &&
+             data.displayName is string && data.displayName.size() > 0 && data.displayName.size() < 100 &&
+             isValidEmail(data.email) &&
+             (!('photoURL' in data) || isValidUrl(data.photoURL)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() < 2000)) &&
+             (!('role' in data) || data.role in ['admin', 'user']);
+    }
+
+    function isValidMatePost(data) {
+      return data.authorUid == request.auth.uid &&
+             data.authorName is string && data.authorName.size() < 100 &&
+             isValidDate(data.date) &&
+             data.stadium is string && data.stadium.size() < 100 &&
+             data.maxParticipants is number && data.maxParticipants > 0 &&
+             data.status in ['open', 'closed'] &&
+             (!('description' in data) || (data.description is string && data.description.size() < 5000));
+    }
+
+    function isValidDiary(data) {
+      return data.uid == request.auth.uid &&
+             isValidDate(data.date) &&
+             data.stadium is string && data.stadium.size() < 100 &&
+             data.result in ['win', 'loss', 'draw'] &&
+             (!('content' in data) || (data.content is string && data.content.size() < 10000));
+    }
+
+    function isValidFancam(data) {
+      return data.uid == request.auth.uid &&
+             isValidUrl(data.mediaUrl) &&
+             data.mediaType in ['image', 'video'] &&
+             (!('caption' in data) || (data.caption is string && data.caption.size() < 1000)) &&
+             data.likes is number;
+    }
+
+    function isValidBusPost(data) {
+      return data.uid == request.auth.uid &&
+             data.departure is string && data.departure.size() < 100 &&
+             data.destination is string && data.destination.size() < 100 &&
+             data.totalSeats is number && data.totalSeats > 0 &&
+             (!('content' in data) || (data.content is string && data.content.size() < 3000));
+    }
+
+    // Rules
+    match /users/{userId} {
+      // PII Protection: Only owners and admins can read profiles
+      allow read: if isOwner(userId) || isAdmin();
+      
+      // Public profile view (if the app needs to show names on posts, usually separate collection or denormalize)
+      // Since App.tsx shows profile in Header, we might need a public view.
+      // But for now, let's keep it secure as per PII instructions.
+      
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && (request.resource.data.role == 'user' || isAdmin());
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && 
+                    (request.resource.data.role == resource.data.role || isAdmin()) &&
+                    request.resource.data.email == resource.data.email &&
+                    request.resource.data.uid == resource.data.uid;
+    }
+
+    match /diaries/{diaryId} {
+      allow read: if isOwner(resource.data.uid);
+      allow create: if isAuthenticated() && isValidDiary(request.resource.data);
+      allow update: if isOwner(resource.data.uid) && isValidDiary(request.resource.data) &&
+                    request.resource.data.uid == resource.data.uid;
+      allow delete: if isOwner(resource.data.uid) || isAdmin();
+    }
+
+    match /matePosts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidMatePost(request.resource.data);
+      allow update: if isAuthenticated() && (
+        (isOwner(resource.data.authorUid) && isValidMatePost(request.resource.data) && request.resource.data.authorUid == resource.data.authorUid) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentParticipants']) && 
+         request.resource.data.currentParticipants is number && 
+         request.resource.data.currentParticipants <= resource.data.maxParticipants)
+      );
+      allow delete: if isOwner(resource.data.authorUid) || isAdmin();
+    }
+
+    match /fancams/{fancamId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidFancam(request.resource.data);
+      allow update: if isAuthenticated() && (
+        (isOwner(resource.data.uid) && isValidFancam(request.resource.data) && request.resource.data.uid == resource.data.uid) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes']) && request.resource.data.likes == resource.data.likes + 1)
+      );
+      allow delete: if isOwner(resource.data.uid) || isAdmin();
+    }
+
+    match /busPosts/{busId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidBusPost(request.resource.data);
+      allow update: if isAuthenticated() && (
+        (isOwner(resource.data.uid) && isValidBusPost(request.resource.data) && request.resource.data.uid == resource.data.uid) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['remainingSeats']) && request.resource.data.remainingSeats >= 0)
+      );
+      allow delete: if isOwner(resource.data.uid) || isAdmin();
+    }
+
+    match /busRequests/{requestId} {
+      allow read: if isAuthenticated() && (isOwner(resource.data.uid) || isOwner(get(/databases/$(database)/documents/busPosts/$(resource.data.busId)).data.uid));
+      allow create: if isAuthenticated() && request.resource.data.uid == request.auth.uid && request.resource.data.status == 'pending';
+      allow update: if isAuthenticated() && (
+        (isOwner(resource.data.uid) && request.resource.data.status == resource.data.status) || 
+        (isOwner(get(/databases/$(database)/documents/busPosts/$(resource.data.busId)).data.uid) && request.resource.data.status in ['approved', 'rejected'])
+      ) && request.resource.data.uid == resource.data.uid;
+      allow delete: if isOwner(resource.data.uid) || isAdmin();
+    }
+  }
+}
